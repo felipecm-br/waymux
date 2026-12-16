@@ -6,7 +6,6 @@ use crate::tmux_cmd::{
     tmux_unset_global_opt,
 };
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn pane_exists(pane_id: &str) -> bool {
@@ -242,12 +241,23 @@ fn select_notifying(
         .collect()
 }
 
-/// Sound played when triage lands on a pane in `state`.
-fn alert_sound(state: &str) -> &'static str {
+/// Sound event key played when triage lands on a pane in `state`.
+fn alert_event(state: &str) -> &'static str {
     match state {
-        "question" | "awaiting_input" => "02-gentle-ping.wav",
+        "question" | "awaiting_input" => "question",
+        "permission" => "permission",
+        "error" | "stalled" => "error",
+        _ => "triage",
+    }
+}
+
+/// Default sound filename when triage lands on a pane in `state`.
+#[cfg(test)]
+fn alert_sound(state: &str) -> &'static str {
+    match alert_event(state) {
+        "question" => "02-gentle-ping.wav",
         "permission" => "06-cyber-pulse.wav",
-        "error" | "stalled" => "10-arcade-blip.wav",
+        "error" => "10-arcade-blip.wav",
         _ => "04-subtle-bell.wav",
     }
 }
@@ -447,17 +457,17 @@ pub fn run_jump() -> i32 {
     let _ = tmux_status(&["select-window", "-t", &win_spec]);
     let _ = tmux_status(&["select-pane", "-t", target_pane]);
 
-    if let Ok(home) = std::env::var("HOME") {
-        let sound_rel = alert_sound(&target_state);
-        let sound_file = format!("{home}/.local/share/sounds/ai/{sound_rel}");
-        if Path::new(&sound_file).is_file() {
-            let _ = Command::new(crate::sys::default_sound_player())
-                .arg(&sound_file)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-        }
+    let sound_cfg = crate::config::load_default_sound();
+    let event = alert_event(&target_state);
+    if let Some((player, sound_file)) =
+        crate::adapters::SoundAdapter::resolve_event_sound(sound_cfg.as_ref(), event)
+    {
+        let _ = Command::new(player)
+            .arg(&sound_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
     }
 
     tmux_display_msg_timed(

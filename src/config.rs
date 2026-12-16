@@ -61,6 +61,7 @@ pub struct SoundConfig {
     pub question: Option<String>,
     pub permission: Option<String>,
     pub error: Option<String>,
+    pub triage: Option<String>,
 }
 
 fn default_sound_enabled() -> bool {
@@ -266,6 +267,7 @@ impl Default for Config {
                 question: None,
                 permission: None,
                 error: None,
+                triage: None,
             }),
             approvals: None,
             phone: None,
@@ -346,6 +348,14 @@ pub fn load_default_theme() -> Option<ThemeConfig> {
     Config::default_path()
         .and_then(|p| Config::load(&p).ok())
         .and_then(|c| c.theme)
+}
+
+/// Sound section of the default config, for CLI surfaces (`triage --jump`) that share
+/// the daemon's sound overrides and player selection.
+pub fn load_default_sound() -> Option<SoundConfig> {
+    Config::default_path()
+        .and_then(|p| Config::load(&p).ok())
+        .and_then(|c| c.sound)
 }
 
 #[cfg(test)]

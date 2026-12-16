@@ -162,6 +162,18 @@ impl SoundAdapter {
 
     /// `resolve_sound_path` against an explicit home directory, so tests never touch `$HOME`.
     fn resolve_sound_path_in(&self, home: &str, event_type: &str) -> Option<String> {
+        let cfg = super::read(&self.config).clone();
+        Self::resolve_sound_path_for(home, cfg.as_ref(), event_type)
+    }
+
+    /// Shared sound resolver for both daemon alerts and CLI surfaces (e.g. `triage --jump`).
+    /// Resolution order: mute markers -> runtime `.sound` pointers -> direct files ->
+    /// `config.toml [sound]` -> built-in defaults.
+    pub fn resolve_sound_path_for(
+        home: &str,
+        config: Option<&SoundConfig>,
+        event_type: &str,
+    ) -> Option<String> {
         let (mute_markers, state_pointers, direct_files) =
             Self::sound_search_paths(home, event_type);
 
@@ -201,7 +213,7 @@ impl SoundAdapter {
         }
 
         // 3. Check explicit config from toml
-        if let Some(sound_cfg) = super::read(&self.config).as_ref() {
+        if let Some(sound_cfg) = config {
             let custom_path = match event_type {
                 "response" => sound_cfg.response.as_deref(),
                 "question" => sound_cfg
@@ -213,6 +225,7 @@ impl SoundAdapter {
                     .as_deref()
                     .or(sound_cfg.response.as_deref()),
                 "error" => sound_cfg.error.as_deref(),
+                "triage" => sound_cfg.triage.as_deref(),
                 _ => None,
             };
 
@@ -229,6 +242,7 @@ impl SoundAdapter {
             "question" => format!("{home}/.local/share/sounds/ai/02-gentle-ping.wav"),
             "permission" => format!("{home}/.local/share/sounds/ai/06-cyber-pulse.wav"),
             "error" => format!("{home}/.local/share/sounds/ai/10-arcade-blip.wav"),
+            "triage" => format!("{home}/.local/share/sounds/ai/04-subtle-bell.wav"),
             _ => format!("{home}/.local/share/sounds/ai/01-crystal-chime.wav"),
         };
 
@@ -248,6 +262,24 @@ impl SoundAdapter {
         }
 
         None
+    }
+
+    /// Resolve `(player, sound_path)` for an event outside a running `SoundAdapter` (e.g. CLI).
+    pub fn resolve_event_sound(
+        config: Option<&SoundConfig>,
+        event_type: &str,
+    ) -> Option<(String, String)> {
+        if let Some(cfg) = config
+            && !cfg.enabled
+        {
+            return None;
+        }
+        let home = std::env::var("HOME").ok()?;
+        let sound_path = Self::resolve_sound_path_for(&home, config, event_type)?;
+        let player = config
+            .and_then(|c| c.player.clone())
+            .unwrap_or_else(crate::sys::default_sound_player);
+        Some((player, sound_path))
     }
 
     /// Player and sound file for an event, or None when sound is off or muted.
@@ -438,6 +470,7 @@ mod tests {
             question: Some("/dev/null".to_string()),
             permission: Some("/dev/null".to_string()),
             error: Some("/dev/null".to_string()),
+            triage: Some("/dev/null".to_string()),
         };
         let adapter = SoundAdapter::new(Some(sound_cfg));
 
@@ -490,6 +523,7 @@ mod tests {
             question: Some(quest_file.to_string_lossy().to_string()),
             permission: None,
             error: None,
+            triage: None,
         };
         let adapter = SoundAdapter::new(Some(sound_cfg));
 
@@ -540,5 +574,30 @@ mod tests {
         let (_, resp_ptrs, _) = SoundAdapter::sound_search_paths("/h", "response");
         assert!(idx(&resp_ptrs, "/h/.config/waymux/sounds/response.sound").is_some());
         assert!(idx(&resp_ptrs, "/h/.config/acpd/sounds/response.sound").is_some());
+    }
+
+    #[test]
+    fn test_triage_pointer_override_and_mute() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "waymux_sound_triage_{}",
+            std::process::id()
+        ));
+        let omarchy_dir = temp_dir.join(".config/omarchy/sounds");
+        std::fs::create_dir_all(&omarchy_dir).unwrap();
+        let custom_file = temp_dir.join("custom-triage.wav");
+        std::fs::write(&custom_file, b"triage").unwrap();
+
+        let home = temp_dir.to_string_lossy();
+        let ptr = omarchy_dir.join("ai-triage.sound");
+        std::fs::write(&ptr, custom_file.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(
+            SoundAdapter::resolve_sound_path_for(&home, None, "triage"),
+            Some(custom_file.to_string_lossy().to_string())
+        );
+
+        std::fs::write(&ptr, b"none").unwrap();
+        assert_eq!(SoundAdapter::resolve_sound_path_for(&home, None, "triage"), None);
+
+        let _ = std::fs::remove_dir_all(temp_dir);
     }
 }
